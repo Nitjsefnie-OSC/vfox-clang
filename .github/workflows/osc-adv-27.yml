@@ -1,0 +1,90 @@
+name: OSC check of 27
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
+        with:
+          crystal: 1.22.3
+      - name: Format
+        run: crystal tool format --check .github/UpdateVersionList.cr
+      - name: The tool as it is, against the live manifest and prefix.dev
+        run: |
+          crystal build --release --no-debug .github/UpdateVersionList.cr -o "$RUNNER_TEMP/tool"
+          "$RUNNER_TEMP/tool" -o "$RUNNER_TEMP/live.md"
+          if [ -s "$RUNNER_TEMP/live.md" ]; then grep -v '```' "$RUNNER_TEMP/live.md" | jq -r 'to_entries[] | "\(.key) \(.value | length): \(.value[:16] | join(" "))"'; else echo "nothing written"; fi
+      - name: Recorded answers
+        run: |
+          sed -e 's#https://github.com/version-fox#http://127.0.0.1:8127/version-fox#' -e 's#https://prefix.dev/api#http://127.0.0.1:8127/api#' .github/UpdateVersionList.cr > "$RUNNER_TEMP/local.cr"
+          test "$(grep -c 127.0.0.1:8127 "$RUNNER_TEMP/local.cr")" = 2
+          crystal build --no-debug "$RUNNER_TEMP/local.cr" -o "$RUNNER_TEMP/local"
+          cat > "$RUNNER_TEMP/cases.py" <<'PY'
+          import json, os, subprocess, sys, threading, urllib.request
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          tmp = os.environ["RUNNER_TEMP"]
+          SUB = "linux-64 linux-aarch64 osx-64 osx-arm64 win-64 win-arm64".split()
+          GAP = "23.1.5 23.1.4 23.1.3 23.1.2 23.1.1 23.1.0 22.1.8 22.1.7 22.1.6 22.1.5 22.1.4".split()
+          Q = "query p($n: String!, $c: String!, $l: Int!, $p: Int!) { package(name: $n, channelName: $c) { versions(limit: $l, page: $p) { page { version platforms } } } }"
+          rows = []
+          for p in range(9):
+              r = urllib.request.Request("https://prefix.dev/api/graphql", json.dumps({"query": Q, "variables": {"n": "clang", "c": "conda-forge", "l": 50, "p": p}}).encode(), {"Content-Type": "application/json", "User-Agent": "curl/8"})
+              got = json.load(urllib.request.urlopen(r, timeout=30))["data"]["package"]["versions"]["page"]
+              rows += got
+              if not got: break
+          every = [r["version"] for r in rows]
+          full = every[: every.index("9.0.1") + 1]
+          def manifest(vs, rows=rows):
+              on = {r["version"]: r["platforms"] for r in rows}
+              return {"conda-forge": vs, **{s: [v for v in vs if s in on.get(v, SUB)] for s in SUB}}
+          state = {}
+          class H(BaseHTTPRequestHandler):
+              def log_message(self, *a): pass
+              def answer(self, body):
+                  self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+              def do_GET(self):
+                  self.answer(("<pre><code>" + json.dumps(state["manifest"]) + "</code></pre>").encode())
+              def do_POST(self):
+                  v = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["variables"]
+                  a = v["page"] * v["limit"]
+                  self.answer(json.dumps({"data": {"package": {"versions": {"totalCount": len(state["rows"]), "page": state["rows"][a : a + v["limit"]]}}}}).encode())
+          s = HTTPServer(("127.0.0.1", 8127), H)
+          threading.Thread(target=s.serve_forever, daemon=True).start()
+          bad = 0
+          def case(name, m, want, rows=rows, code=0):
+              """want: the manifest to be written, None for no file."""
+              global bad
+              state.update(manifest=m, rows=rows)
+              out = tmp + "/out.md"
+              if os.path.exists(out): os.remove(out)
+              r = subprocess.run([tmp + "/local", "-o", out], capture_output=True, text=True, timeout=60)
+              got = json.loads(open(out).read().replace("```", "")) if os.path.exists(out) else None
+              ok = got == want and r.returncode == code
+              bad += not ok
+              print("ok  " if ok else "FAIL", name, "| exit", r.returncode, "|", (r.stdout + r.stderr).strip()[:160])
+              if not ok: print("     got", got and got["conda-forge"][:14], "\n     want", want and want["conda-forge"][:14])
+          done = manifest(full)
+          case("the 11 missed versions", manifest([v for v in full if v not in GAP]), done)
+          case("three versions since the last run", manifest(full[3:]), done)
+          case("one version since the last run", manifest(full[1:]), done)
+          case("nothing new", done, None)
+          case("a version of the list is gone from prefix.dev", manifest(full[1:] + ["5.0.0"]), None, code=1)
+          case("a version twice in the list", manifest(full[:4] + full[3:]), done)
+          new = [{"version": "99.0.1", "platforms": ["linux-64"]}, {"version": "99.0.0", "platforms": ["linux-64", "win-64"]}] + rows
+          case("new versions on some platforms only", done, manifest(["99.0.1", "99.0.0"] + full, new), rows=new)
+          sys.exit(bad > 0)
+          PY
+          python3 "$RUNNER_TEMP/cases.py"
