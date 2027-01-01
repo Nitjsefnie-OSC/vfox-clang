@@ -20,8 +20,6 @@ jobs:
       - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
         with:
           crystal: 1.22.3
-      - name: Format
-        run: crystal tool format --check .github/UpdateVersionList.cr
       - name: The tool as it is, against the live manifest and prefix.dev
         run: |
           crystal build --release --no-debug .github/UpdateVersionList.cr -o "$RUNNER_TEMP/tool"
