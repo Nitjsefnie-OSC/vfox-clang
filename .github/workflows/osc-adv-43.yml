@@ -1,0 +1,44 @@
+name: OSC check of 43
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  vfox:
+    name: vfox on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5
+        with:
+          version: 2026.12.22
+          install: false
+          cache: false
+      - name: vfox installs clang through the plugin
+        shell: bash
+        run: |
+          export VFOX_HOME="$RUNNER_TEMP/vfox home"
+          mise install aqua:version-fox/vfox@1.1.1
+          eval "$(mise env -s bash aqua:version-fox/vfox@1.1.1)"
+          vfox --version
+          git archive --format=zip --output="$RUNNER_TEMP/clang.zip" HEAD
+          vfox add --source "$RUNNER_TEMP/clang.zip" clang
+          vfox install clang@21.1.7 --yes
+          vfox exec clang@21.1.7 -- clang --version | tee version.txt
+          grep --fixed-strings "clang version 21.1.7" version.txt
+          printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > hello.c
+          vfox exec clang@21.1.7 -- clang hello.c -o hello
+          ./hello | grep compiled
