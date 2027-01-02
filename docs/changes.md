@@ -11,6 +11,11 @@ What changed in each release, as a user notices it. GitHub's release pages list 
 - `vfox link --detect clang` finds the clang that [mise](https://mise.jdx.dev) installed, both mise's
   own and one that mise installed through this plugin. See [link.md](link.md)
   ([#44](https://github.com/version-fox/vfox-clang/issues/44)).
+- `vfox install clang` installs `clang++` too, in the same version. Before, `clang++` was not found, or
+  another compiler on the machine answered. An install takes about 150 MB more on Linux and Windows. The
+  README lists [the versions that build C++ programs](../README.md#c) and what the older ones need.
+  Reinstall a version you already have to add it, for example `vfox install --reinstall clang@23.1.7`
+  ([#28](https://github.com/version-fox/vfox-clang/issues/28)).
 
 ### Fixed
 

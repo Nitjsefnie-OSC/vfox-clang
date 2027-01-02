@@ -9,6 +9,7 @@
 ### 新增
 
 - `vfox link --detect clang` 现在能找到 [mise](https://mise.jdx.dev) 安装的 clang，包括 mise 自己安装的，以及 mise 通过本插件安装的。见 [link.md](link.md)（[#44](https://github.com/version-fox/vfox-clang/issues/44)）。
+- `vfox install clang` 现在会同时安装相同版本的 `clang++`。此前会找不到 `clang++`，或者实际运行的是机器上的另一个编译器。在 Linux 和 Windows 上，每次安装会多占用约 150 MB。README 列出了[能构建 C++ 程序的版本](../../README_CN.md#c)以及更早版本所需的条件。已安装的版本需要重新安装才会有 `clang++`，例如 `vfox install --reinstall clang@23.1.7`（[#28](https://github.com/version-fox/vfox-clang/issues/28)）。
 
 ### 修复
 
