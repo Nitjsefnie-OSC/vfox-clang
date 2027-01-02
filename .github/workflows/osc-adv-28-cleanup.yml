@@ -1,0 +1,70 @@
+name: OSC check of 28 (folder left after a C++ program)
+on:
+  workflow_dispatch:
+jobs:
+  left:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - shell: bash
+        run: |
+          mkdir probe && cd probe && go mod init probe
+          cat > main.go <<'G'
+          package main
+
+          import (
+            "fmt"
+            "os"
+            "os/exec"
+            "path/filepath"
+            "time"
+          )
+
+          const src = "#include <iostream>\nint main() { std::cout << \"x\" << std::endl; }\n"
+
+          func main() {
+            first, later := 0, 0
+            for i := 0; i < 250; i++ {
+              root, _ := os.MkdirTemp("", "probe")
+              home := filepath.Join(root, "home with space")
+              os.Mkdir(home, 0o755)
+              cpp, exe := filepath.Join(home, "main.cpp"), filepath.Join(home, "main.exe")
+              os.WriteFile(cpp, []byte(src), 0o644)
+              if out, err := exec.Command("clang++", cpp, "-o", exe).CombinedOutput(); err != nil {
+                fmt.Println("build", err, string(out))
+                os.Exit(1)
+              }
+              if out, err := exec.Command(exe).CombinedOutput(); err != nil {
+                fmt.Println("run", err, string(out))
+                os.Exit(1)
+              }
+              err := os.RemoveAll(root)
+              if err == nil {
+                continue
+              }
+              first++
+              left, _ := os.ReadDir(home)
+              fmt.Println("RESULT left", i, err, left)
+              start := time.Now()
+              for err != nil && time.Since(start) < 30*time.Second {
+                time.Sleep(50 * time.Millisecond)
+                err = os.RemoveAll(root)
+              }
+              fmt.Println("RESULT then", i, err, time.Since(start))
+              if err != nil {
+                later++
+              }
+            }
+            fmt.Println("RESULT total 250 first", first, "after 30 s", later)
+          }
+          G
+          clang++ --version
+          go run .
