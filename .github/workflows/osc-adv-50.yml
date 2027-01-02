@@ -1,0 +1,72 @@
+name: OSC check of 50 (older vfox)
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+      strict:
+        description: 'fail when a refusal crashes'
+        default: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  refusals:
+    name: refusals on ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['alpine:latest', 'debian:13']
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: Ask each vfox for something it has to refuse
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          STRICT: ${{ inputs.strict }}
+        run: |
+          echo "checked-out SHA: $(git rev-parse HEAD)"
+          R="$RUNNER_TEMP/r"; mkdir "$R"
+          git archive --format=zip --output="$R/clang.zip" HEAD
+          mkdir "$R/src"; git archive HEAD | tar -x -C "$R/src"
+          VERSIONS="0.5.1 0.5.4 0.6.0 0.6.10 0.7.1 0.8.0 0.9.2 0.10.0 1.0.0 1.0.13 1.1.0 1.1.1"
+          for v in $VERSIONS; do
+            mkdir "$R/$v"
+            curl -fsSL --retry 5 --retry-all-errors "https://github.com/version-fox/vfox/releases/download/v$v/vfox_${v}_linux_x86_64.tar.gz" | tar -xz -C "$R/$v" --strip-components=1
+          done
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/jdx/mise/releases/download/v2026.12.22/mise-v2026.12.22-linux-x64-musl.tar.gz" | tar -xz -C "$R"
+          cat > "$R/in.sh" <<'INNER'
+          failed=0
+          if [ -e /etc/alpine-release ]; then apk add --no-cache bash ca-certificates git > /dev/null; WHAT="23.1.7 latest"; REASON='needs glibc'
+          else apt-get -qq update && apt-get -qq install -y ca-certificates git > /dev/null 2>&1; WHAT="1.0.0"; REASON='Unsupported version: 1.0.0'; fi
+          try() { # NAME WANTED COMMAND...
+            name=$1 want=$2; shift 2
+            "$@" > out 2>&1 < /dev/null; code=$?
+            tr '\r' '\n' < out | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' > shown
+            res=ok; grep -qiE 'panic|traceback|SIGSEGV' shown && res=CRASH
+            [ $code -ne 0 ] || res="$res, EXIT 0"
+            if [ "$want" != latest ] && ! grep -q "$REASON" shown; then res="$res, NO REASON"; fi
+            [ "$res" = ok ] || failed=1
+            echo "RESULT $name clang@$want: $res, exit status $code"; grep -v "$REASON" shown | head -5 | sed 's/^/    /'
+          }
+          for v in $1; do
+            export HOME=/tmp/home-$v; mkdir -p "$HOME"; V=/r/$v/vfox
+            $V add --source /r/clang.zip clang > /dev/null 2>&1 || $V add -s /r/clang.zip clang
+            for w in $WHAT; do
+              yes=--yes; $V install --help 2>&1 | grep -q -- --yes || yes=
+              try "vfox $v" "$w" $V install $yes "clang@$w"
+            done
+          done
+          export HOME=/tmp/home-mise; mkdir -p "$HOME"; export MISE_YES=1
+          cp -r /r/src /tmp/src; M=/r/mise/bin/mise
+          $M plugins link --force clang-ci /tmp/src > /dev/null 2>&1
+          for w in ${WHAT%% *}; do try "mise" "$w" $M install "clang-ci@$w"; done
+          exit $failed
+          INNER
+          docker run --rm -v "$R:/r" "$IMAGE" sh /r/in.sh "$VERSIONS" || [ "$STRICT" != true ]

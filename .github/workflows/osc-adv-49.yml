@@ -1,0 +1,51 @@
+name: OSC check of 49 (~ in MISE_DATA_DIR)
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  tilde:
+    name: ${{ matrix.os }} ${{ matrix.variable }}=${{ matrix.value }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        variable: [MISE_DATA_DIR]
+        value: ['~/mise data']
+        include:
+          - { os: ubuntu-latest, variable: XDG_DATA_HOME, value: '~/xdg' }
+          - { os: windows-latest, variable: MISE_DATA_DIR, value: '~\misedata' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5
+        with:
+          version: 2026.12.22
+          install: false
+          cache: false
+      - name: The clang of mise is found
+        shell: bash
+        env:
+          CLANG: 21.1.7
+          VFOX: aqua:version-fox/vfox@1.1.1
+          NAME: ${{ matrix.variable }}
+          VALUE: ${{ matrix.value }}
+        run: |
+          unset MISE_DATA_DIR
+          export "$NAME=$VALUE"
+          mise install "clang@$CLANG" "$VFOX"
+          mise where "clang@$CLANG"
+          git archive --format=zip --output=clang.zip HEAD
+          mise exec "$VFOX" -- vfox add --source clang.zip clang
+          mise exec "$VFOX" -- vfox link --detect clang --yes | tee detected.txt
+          grep --extended-regexp "clang@$CLANG .*[/\\]installs[/\\]clang[/\\]$CLANG" detected.txt
+          mise exec "$VFOX" -- vfox exec "clang@$CLANG" -- clang --version | grep --fixed-strings "clang version $CLANG"
