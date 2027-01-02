@@ -87,7 +87,7 @@ jobs:
           cp "$(find "$R/d" -name vfox -o -name vfox.exe | head -1)" "$R/"
           cat > "$R/in.sh" <<'INNER'
           R=$1; W=$2; WANTED=$3
-          export HOME="$W/home with space"; export USERPROFILE="$HOME"; mkdir -p "$HOME"; cd "$HOME" || exit 1
+          export HOME="$W/home with space"; export USERPROFILE="$HOME"; export PIXI_CACHE_DIR="$HOME/.cache/pixi"; mkdir -p "$PIXI_CACHE_DIR"; cd "$HOME" || exit 1
           V="$R/vfox"; "$V" add clang --source "$R/clang.zip" > /dev/null || exit 1
           printf '#include <stdio.h>\nint main(void) { puts("C " __clang_version__); return 0; }\n' > a.c
           printf '#include <algorithm>\n#include <iostream>\n#include <string>\n#include <vector>\nint main() { std::vector<std::string> v{"b", "a"}; std::sort(v.begin(), v.end()); try { throw 1; } catch (int) { std::cout << "C++ " << v[0] << v[1] << " " << __clang_version__ << std::endl; } }\n' > b.cpp
