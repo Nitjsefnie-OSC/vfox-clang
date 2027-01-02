@@ -11,6 +11,7 @@
 #   - e2e-linux
 #   - e2e-windows
 #   - e2e-windows-arm64
+#   - mise
 # DELIBERATELY EXCLUDED (loud):
 #   - none
 
@@ -26,6 +27,9 @@ on:
 
 permissions:
   contents: read
+env:
+  VFOX: aqua:version-fox/vfox@1.1.1
+  CLANG_VERSION: 21.1.7
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -273,3 +277,60 @@ jobs:
     - name: Run the suite on the Windows arm64 runner
       run: go test -v -timeout 55m -run TestE2E ./windows
       working-directory: tests/e2e
+  mise:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+        - ubuntu-latest
+        - macos-latest
+        - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ inputs.target_ref }}
+        persist-credentials: false
+    - name: Provenance
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "tested_target_ref=${{ inputs.target_ref }}"
+        safe_home="$(mktemp -d)"  # an old Git ignores -c safe.directory
+        printf '[safe]\n\tdirectory = *\n' > "$safe_home/.gitconfig"
+        checked_out_sha="$(HOME="$safe_home" git -c safe.directory='*' rev-parse HEAD)"
+        if [[ ! "$checked_out_sha" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+          echo "::error::git rev-parse HEAD did not produce a full commit SHA: $checked_out_sha"
+          exit 1
+        fi
+        printf 'checked-out SHA: %s\n' "$checked_out_sha"
+    - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28
+      with:
+        version: 2026.12.22
+        install: false
+        cache: false
+    - name: Install clang with mise through the plugin
+      run: |
+        mise plugins link --force clang-ci "$GITHUB_WORKSPACE"
+        mise install "clang-ci@$CLANG_VERSION"
+        mise exec "clang-ci@$CLANG_VERSION" -- clang --version | tee version.txt
+        grep --fixed-strings "clang version $CLANG_VERSION" version.txt
+    - name: Compile and run a C program with it
+      run: |
+        printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > hello.c
+        mise exec "clang-ci@$CLANG_VERSION" -- clang hello.c -o hello.exe
+        ./hello.exe | grep compiled
+    - name: Find the clang of mise itself with vfox link --detect
+      run: |
+        mise install "clang@$CLANG_VERSION" "$VFOX"
+        git archive --format=zip --output=clang.zip HEAD
+        mise exec "$VFOX" -- vfox add --source clang.zip clang
+        mise exec "$VFOX" -- vfox link --detect clang --yes | tee detected.txt
+        grep --extended-regexp "clang@$CLANG_VERSION .*[/\\]installs[/\\]clang[/\\]$CLANG_VERSION" detected.txt
+        mise exec "$VFOX" -- vfox exec "clang@$CLANG_VERSION" -- clang --version | tee version.txt
+        grep --fixed-strings "clang version $CLANG_VERSION" version.txt
