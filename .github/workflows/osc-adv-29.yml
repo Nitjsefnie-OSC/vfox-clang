@@ -1,0 +1,70 @@
+name: OSC check of 29
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  system:
+    name: ${{ matrix.image }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        image: ['alpine:latest', 'debian:13']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: 'echo "checked-out SHA: $(git rev-parse HEAD)"'
+      - name: The real plugin in the real system
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          mkdir "$RUNNER_TEMP/r"
+          git archive --format=zip --output="$RUNNER_TEMP/r/clang.zip" HEAD
+          case "$(uname -m)" in x86_64) arch=x86_64 ;; *) arch=aarch64 ;; esac
+          curl -fsSL --retry 5 --retry-all-errors "https://github.com/version-fox/vfox/releases/download/v1.1.1/vfox_1.1.1_linux_$arch.tar.gz" | tar -xz -C "$RUNNER_TEMP/r" --strip-components=1
+          cat > "$RUNNER_TEMP/r/in.sh" <<'INNER'
+          export HOME=/tmp/home; mkdir -p "$HOME"
+          failed=0
+          check() { if eval "$2"; then echo "ok: $1"; else echo "FAILED: $1"; failed=1; fi; }
+          run() { echo "\$ $*"; "$@" > out 2>&1; code=$?; tr '\r' '\n' < out | grep -v 'Downloading' | sed 's/\x1b\[[0-9;]*m//g' | grep -v '^[[:space:]]*$' > shown; head -12 shown; echo "exit status $code"; }
+          if [ -e /etc/alpine-release ]; then apk add --no-cache bash ca-certificates > /dev/null; else apt-get -qq update && apt-get -qq install -y ca-certificates > /dev/null 2>&1; fi
+          head -2 /etc/os-release; ldd --version 2>&1 | head -1
+          V=/r/vfox; $V add clang --source /r/clang.zip > /dev/null
+          reason='conda-forge.s clang needs glibc'
+          run $V search clang
+          if [ -e /etc/alpine-release ]; then
+            check 'search names glibc' 'grep -q "$reason" shown'
+            check 'search lists nothing' '! grep -qE "^ *- [0-9]+\." shown'
+            run $V install --yes clang@23.1.7
+            check 'install fails' '[ $code -ne 0 ]'
+            check 'install names glibc and the way out' 'grep "$reason" shown | grep -q "vfox link --detect clang"'
+            check 'install has no traceback and no success' '! grep -qiE "traceback|success" shown'
+            run $V install --yes clang@latest
+            check 'latest fails' '[ $code -ne 0 ]'
+            check 'latest has no traceback and no success' '! grep -qiE "traceback|success" shown'
+            apk add --no-cache clang > /dev/null
+            run $V link --detect clang --yes
+            L=$(grep -oE 'Linked clang@[0-9.]+' shown | head -1 | cut -d@ -f2)
+            run $V exec "clang@$L" -- clang --version
+            check 'the linked clang runs' 'grep -q "clang version" shown'
+          else
+            check 'search lists versions' 'grep -qE "^ *- [0-9]+\." shown'
+            check 'search does not name glibc' '! grep -q "$reason" shown'
+            run $V install --yes clang@23.1.7
+            check 'install passes' '[ $code -eq 0 ]'
+            run $V exec clang@23.1.7 -- clang --version
+            check 'the installed clang runs' 'grep -q "clang version 23.1.7" shown'
+          fi
+          exit $failed
+          INNER
+          docker run --rm -v "$RUNNER_TEMP/r:/r" "$IMAGE" sh /r/in.sh
