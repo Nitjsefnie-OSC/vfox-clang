@@ -16,6 +16,13 @@ on:
       solve:
         default: true
         type: boolean
+      home:
+        default: 'home with space'
+        type: string
+      packages:
+        description: 'Debian packages to have beside clang, on Linux'
+        default: ''
+        type: string
 permissions:
   contents: read
 jobs:
@@ -74,6 +81,8 @@ jobs:
         shell: bash
         env:
           WANTED: ${{ inputs.versions }}
+          HOME_NAME: ${{ inputs.home }}
+          PACKAGES: ${{ inputs.packages }}
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "checked-out SHA: $(git rev-parse HEAD)"
@@ -86,8 +95,8 @@ jobs:
           (cd "$R/d" && case "$os" in windows) 7z x -y ./*.zip > /dev/null ;; *) tar -xzf ./*.tar.gz ;; esac)
           cp "$(find "$R/d" -name vfox -o -name vfox.exe | head -1)" "$R/"
           cat > "$R/in.sh" <<'INNER'
-          R=$1; W=$2; WANTED=$3
-          export HOME="$W/home with space"; export USERPROFILE="$HOME"; export PIXI_CACHE_DIR="$HOME/.cache/pixi"; mkdir -p "$PIXI_CACHE_DIR"; cd "$HOME" || exit 1
+          R=$1; W=$2; WANTED=$3; NAME=$4
+          export HOME="$W/$NAME"; export USERPROFILE="$HOME"; export PIXI_CACHE_DIR="$HOME/.cache/pixi"; mkdir -p "$PIXI_CACHE_DIR"; cd "$HOME" || exit 1
           V="$R/vfox"; "$V" add clang --source "$R/clang.zip" > /dev/null || exit 1
           printf '#include <stdio.h>\nint main(void) { puts("C " __clang_version__); return 0; }\n' > a.c
           printf '#include <algorithm>\n#include <iostream>\n#include <string>\n#include <vector>\nint main() { std::vector<std::string> v{"b", "a"}; std::sort(v.begin(), v.end()); try { throw 1; } catch (int) { std::cout << "C++ " << v[0] << v[1] << " " << __clang_version__ << std::endl; } }\n' > b.cpp
@@ -112,7 +121,7 @@ jobs:
           done
           INNER
           if [ "$os" = linux ]; then
-            docker run --rm -v "$R:/r" debian:13 bash -c 'apt-get -qq update && apt-get -qq install -y ca-certificates > /dev/null 2>&1; for c in cc gcc g++ c++ clang clang++; do command -v $c; done; bash /r/in.sh /r /tmp "'"$WANTED"'"'
+            docker run --rm -v "$R:/r" debian:13 bash -c 'apt-get -qq update && apt-get -qq install -y ca-certificates $3 > /dev/null 2>&1; for c in cc gcc g++ c++ clang clang++; do command -v $c; done; bash /r/in.sh /r /tmp "$1" "$2"' _ "$WANTED" "$HOME_NAME" "$PACKAGES"
           else
-            bash "$R/in.sh" "$R" "$RUNNER_TEMP/w" "$WANTED"
+            bash "$R/in.sh" "$R" "$RUNNER_TEMP/w" "$WANTED" "$HOME_NAME"
           fi
