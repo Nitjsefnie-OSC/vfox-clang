@@ -1,0 +1,88 @@
+name: OSC check of 52 (C++ on many versions)
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+      os:
+        description: 'a JSON list of runners'
+        default: '["ubuntu-latest"]'
+        type: string
+      image:
+        description: 'a container on Linux'
+        default: 'debian:12'
+        type: string
+      groups:
+        description: 'a JSON list of version lists, one job each'
+        required: true
+        type: string
+      gxx:
+        description: 'have the g++ of the system beside clang, and try it too'
+        default: false
+        type: boolean
+      xcode:
+        default: ''
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.os }} ${{ inputs.image }} ${{ matrix.versions }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        versions: ${{ fromJSON(inputs.groups) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: The real plugin
+        shell: bash
+        env:
+          WANTED: ${{ matrix.versions }}
+          IMAGE: ${{ inputs.image }}
+          GXX: ${{ inputs.gxx }}
+          XCODE: ${{ inputs.xcode }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "checked-out SHA: $(git rev-parse HEAD)"
+          R="$RUNNER_TEMP/r"; mkdir -p "$R"
+          git archive --format=zip --output="$R/clang.zip" HEAD
+          case "$(uname -s)" in Linux) os=linux ;; *) os=macos; ls -d /Applications/Xcode*; [ -z "$XCODE" ] || sudo xcode-select -s "/Applications/Xcode_$XCODE.app"; xcodebuild -version ;; esac
+          case "$RUNNER_ARCH" in X64) arch=x86_64 ;; *) arch=aarch64 ;; esac
+          gh release download v1.1.1 -R version-fox/vfox -p "vfox_1.1.1_${os}_$arch.tar.gz" -O - | tar -xz -C "$R" --strip-components=1
+          cat > "$R/in.sh" <<'INNER'
+          R=$1; W=$2; WANTED=$3; GXX=$4
+          export HOME="$W/h"; export PIXI_CACHE_DIR="$HOME/.cache/pixi"; mkdir -p "$PIXI_CACHE_DIR"; cd "$HOME" || exit 1
+          V="$R/vfox"; "$V" add clang --source "$R/clang.zip" > /dev/null || exit 1
+          printf '#include <stdio.h>\nint main(void) { puts("C " __clang_version__); return 0; }\n' > a.c
+          printf '#include <algorithm>\n#include <iostream>\n#include <string>\n#include <vector>\nint main() { std::vector<std::string> v{"b", "a"}; std::sort(v.begin(), v.end()); try { throw 1; } catch (int) { std::cout << "C++ " << v[0] << v[1] << " " << __clang_version__ << std::endl; } }\n' > b.cpp
+          one() { # LABEL COMPILER FILE FLAGS...
+            label=$1 cc=$2 file=$3; shift 3; rm -f p.exe
+            if ! "$V" exec "clang@$v" -- "$cc" "$@" "$file" -o p.exe > x.log 2>&1; then echo "RESULT $v $label: DOES NOT BUILD"; grep -E 'error|cannot|ld:|fatal|not found' x.log | head -3
+            elif ! ./p.exe > r.log 2>&1; then echo "RESULT $v $label: DOES NOT START"; head -3 r.log
+            else echo "RESULT $v $label: ok ($(cut -c1-40 r.log))"; fi
+          }
+          for v in $WANTED; do
+            "$V" install --yes "clang@$v" > in.log 2>&1 || { echo "RESULT $v install failed"; tr '\r' '\n' < in.log | grep -v Downloading | tail -8; continue; }
+            dir=$(dirname "$(find "$HOME/.vfox" -name clang -path '*/bin/*' -not -path '*/envs/*' | head -1)")
+            echo "RESULT $v bin: $(ls "$dir" | tr '\n' ' ')"
+            one C clang a.c
+            one C++ clang++ b.cpp
+            case "$(uname -s)" in Linux)
+              one 'C++ static' clang++ b.cpp -static-libstdc++
+              [ "$GXX" != true ] || one 'C++ system' clang++ b.cpp --gcc-toolchain=/usr --sysroot=/ ;;
+            esac
+            "$V" uninstall "clang@$v" > /dev/null 2>&1; rm -rf "$HOME"/.vfox/cache/clang/v-*
+          done
+          INNER
+          if [ "$os" = linux ]; then
+            docker run --rm -v "$R:/r" "$IMAGE" bash -c 'P=; [ "$2" != true ] || P=g++; apt-get -qq update && apt-get -qq install -y ca-certificates $P > /dev/null 2>&1; bash /r/in.sh /r /tmp "$1" "$2"' _ "$WANTED" "$GXX"
+          else
+            bash "$R/in.sh" "$R" "$RUNNER_TEMP/w" "$WANTED" "$GXX"
+          fi
