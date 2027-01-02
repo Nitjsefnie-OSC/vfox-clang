@@ -23,6 +23,10 @@ on:
         description: 'Debian packages to have beside clang, on Linux'
         default: ''
         type: string
+      flags:
+        description: 'more flags for clang++'
+        default: ''
+        type: string
 permissions:
   contents: read
 jobs:
@@ -83,6 +87,7 @@ jobs:
           WANTED: ${{ inputs.versions }}
           HOME_NAME: ${{ inputs.home }}
           PACKAGES: ${{ inputs.packages }}
+          FLAGS: ${{ inputs.flags }}
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "checked-out SHA: $(git rev-parse HEAD)"
@@ -95,7 +100,7 @@ jobs:
           (cd "$R/d" && case "$os" in windows) 7z x -y ./*.zip > /dev/null ;; *) tar -xzf ./*.tar.gz ;; esac)
           cp "$(find "$R/d" -name vfox -o -name vfox.exe | head -1)" "$R/"
           cat > "$R/in.sh" <<'INNER'
-          R=$1; W=$2; WANTED=$3; NAME=$4
+          R=$1; W=$2; WANTED=$3; NAME=$4; FLAGS=$5
           export HOME="$W/$NAME"; export USERPROFILE="$HOME"; export PIXI_CACHE_DIR="$HOME/.cache/pixi"; mkdir -p "$PIXI_CACHE_DIR"; cd "$HOME" || exit 1
           V="$R/vfox"; "$V" add clang --source "$R/clang.zip" > /dev/null || exit 1
           printf '#include <stdio.h>\nint main(void) { puts("C " __clang_version__); return 0; }\n' > a.c
@@ -112,16 +117,16 @@ jobs:
             two=$("$V" exec "clang@$v" -- clang++ --version 2>&1 | grep -oE 'clang version [0-9.]+|not found' | head -1)
             rm -f a.out a.exe b.out b.exe
             c=ok; "$V" exec "clang@$v" -- clang a.c -o a.exe > c.log 2>&1 && ./a.exe > c.out 2>&1 || c=FAILED
-            x=ok; "$V" exec "clang@$v" -- clang++ b.cpp -o b.exe > x.log 2>&1 && ./b.exe > x.out 2>&1 || x=FAILED
+            x=ok; "$V" exec "clang@$v" -- clang++ $FLAGS b.cpp -o b.exe > x.log 2>&1 && ./b.exe > x.out 2>&1 || x=FAILED
             echo "RESULT $v clang=[$one] clang++=[$two] C=$c C++=$x files: $(ls "$dir" | tr '\n' ' ') size $(du -sm "$dir/.." 2>/dev/null | cut -f1) MiB"
-            [ $c = ok ] || { grep -E 'error|cannot|ld:|fatal' c.log | head -3; }
+            [ $c = ok ] || { grep -E 'error|cannot|ld:|fatal' c.log | head -3; tail -n +1 "$dir"/../envs/clang/bin/*.cfg 2>/dev/null; }
             [ $x = ok ] || { grep -E 'error|cannot|ld:|fatal|not found' x.log | head -4; }
             "$V" uninstall "clang@$v" > /dev/null 2>&1
             rm -rf "$HOME/.cache" "$HOME/Library/Caches/rattler" "$HOME/AppData/Local/rattler" "$HOME"/.vfox/cache/clang/v-*
           done
           INNER
           if [ "$os" = linux ]; then
-            docker run --rm -v "$R:/r" debian:13 bash -c 'apt-get -qq update && apt-get -qq install -y ca-certificates $3 > /dev/null 2>&1; for c in cc gcc g++ c++ clang clang++; do command -v $c; done; bash /r/in.sh /r /tmp "$1" "$2"' _ "$WANTED" "$HOME_NAME" "$PACKAGES"
+            docker run --rm -v "$R:/r" debian:13 bash -c 'apt-get -qq update && apt-get -qq install -y ca-certificates $3 > /dev/null 2>&1; for c in cc gcc g++ c++ clang clang++; do command -v $c; done; bash /r/in.sh /r /tmp "$1" "$2" "$4"' _ "$WANTED" "$HOME_NAME" "$PACKAGES" "$FLAGS"
           else
-            bash "$R/in.sh" "$R" "$RUNNER_TEMP/w" "$WANTED" "$HOME_NAME"
+            bash "$R/in.sh" "$R" "$RUNNER_TEMP/w" "$WANTED" "$HOME_NAME" "$FLAGS"
           fi
