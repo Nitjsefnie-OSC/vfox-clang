@@ -9,11 +9,19 @@ on:
         description: 'ends: the oldest and the newest of each major; or a list'
         default: ends
         type: string
+      os:
+        description: 'a JSON list of runners'
+        default: '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest", "windows-11-arm", "macos-15", "macos-15-intel"]'
+        type: string
+      solve:
+        default: true
+        type: boolean
 permissions:
   contents: read
 jobs:
   solve:
     name: The clang that is chosen, with and without clang++
+    if: inputs.solve
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -54,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15, macos-15-intel]
+        os: ${{ fromJSON(inputs.os) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -75,7 +83,7 @@ jobs:
           case "$RUNNER_ARCH" in X64) arch=x86_64 ;; *) arch=aarch64 ;; esac
           gh release download v1.1.1 -R version-fox/vfox -p "vfox_1.1.1_${os}_$arch.*" -D "$R/d"
           ls "$R/d"
-          (cd "$R/d" && case "$os" in windows) unzip -q ./*.zip ;; *) tar -xzf ./*.tar.gz ;; esac)
+          (cd "$R/d" && case "$os" in windows) 7z x -y ./*.zip > /dev/null ;; *) tar -xzf ./*.tar.gz ;; esac)
           cp "$(find "$R/d" -name vfox -o -name vfox.exe | head -1)" "$R/"
           cat > "$R/in.sh" <<'INNER'
           R=$1; W=$2; WANTED=$3
