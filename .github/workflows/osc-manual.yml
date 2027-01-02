@@ -24,6 +24,10 @@ on:
         description: 'Git branch, tag, or full commit SHA to validate'
         required: true
         type: string
+      mise:
+        description: 'Run the mise jobs (only a head with mise.yml has them)'
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -278,6 +282,7 @@ jobs:
       run: go test -v -timeout 55m -run TestE2E ./windows
       working-directory: tests/e2e
   mise:
+    if: inputs.mise
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
