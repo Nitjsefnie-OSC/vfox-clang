@@ -1,0 +1,110 @@
+name: OSC check of 28
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        required: true
+        type: string
+      versions:
+        description: 'ends: the oldest and the newest of each major; or a list'
+        default: ends
+        type: string
+permissions:
+  contents: read
+jobs:
+  solve:
+    name: The clang that is chosen, with and without clang++
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Compare
+        shell: bash
+        run: |
+          curl -fsSL --retry 5 https://github.com/prefix-dev/pixi/releases/latest/download/pixi-x86_64-unknown-linux-musl.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP:$PATH"; pixi --version
+          cat > "$RUNNER_TEMP/solve.py" <<'PY'
+          import html, json, os, re, subprocess, sys, tempfile, urllib.request
+          from concurrent.futures import ThreadPoolExecutor
+          page = urllib.request.urlopen('https://github.com/version-fox/vfox-clang/releases/manifest').read().decode()
+          lists = json.loads(html.unescape(re.search(r'<code>(.*?)</code>', page, re.S).group(1)))
+          def solve(sub, v, cxx):
+              with tempfile.TemporaryDirectory() as d:
+                  deps = [f'clang = "{v}.*"' if False else f'clang = "={v}"'] + ([f'clangxx = "={v}"'] if cxx else []) + (['ld64 = "*"'] if sub.startswith('osx') else [])
+                  open(d + '/pixi.toml', 'w').write('[workspace]\nname="a"\nchannels=["conda-forge"]\nplatforms=["%s"]\n[dependencies]\n%s\n' % (sub, '\n'.join(deps)))
+                  r = subprocess.run(['pixi', 'lock', '--manifest-path', d + '/pixi.toml'], capture_output=True, text=True)
+                  if r.returncode: return 'FAILED ' + ' '.join(r.stderr.split())[:300]
+                  text = open(d + '/pixi.lock').read()
+                  found = sorted(set(re.findall(r'/((?:clang|ld64|ld64_[a-z0-9-]+|libcxx|sysroot_[a-z0-9-]+|gcc_impl_[a-z0-9-]+)-[0-9][^/]*?)\.(?:conda|tar\.bz2)', text)))
+                  return found
+          bad = 0
+          for sub in ('linux-64', 'linux-aarch64', 'osx-64', 'osx-arm64', 'win-64', 'win-arm64'):
+              vs = lists.get(sub) or lists['conda-forge']
+              solve(sub, vs[0], False)
+              with ThreadPoolExecutor(4) as p:
+                  one = list(p.map(lambda v: solve(sub, v, False), vs)); two = list(p.map(lambda v: solve(sub, v, True), vs))
+              same = 0
+              for v, a, b in zip(vs, one, two):
+                  if a == b: same += 1
+                  else: bad += 1; print('DIFFERENT', sub, v, '\n   without:', a, '\n   with:   ', b)
+              print(sub, len(vs), 'versions,', same, 'the same,', sum(isinstance(x, str) for x in two), 'not solved with clang++,', sum(isinstance(x, str) for x in one), 'not solved without', flush=True)
+          PY
+          python3 "$RUNNER_TEMP/solve.py"
+  build:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - name: The real plugin
+        shell: bash
+        env:
+          WANTED: ${{ inputs.versions }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "checked-out SHA: $(git rev-parse HEAD)"
+          R="$RUNNER_TEMP/r"; mkdir -p "$R"
+          git archive --format=zip --output="$R/clang.zip" HEAD
+          case "$(uname -s)" in Linux) os=linux ;; Darwin) os=macos ;; *) os=windows ;; esac
+          case "$RUNNER_ARCH" in X64) arch=x86_64 ;; *) arch=aarch64 ;; esac
+          gh release download v1.1.1 -R version-fox/vfox -p "vfox_1.1.1_${os}_$arch.*" -D "$R/d"
+          ls "$R/d"
+          (cd "$R/d" && case "$os" in windows) unzip -q ./*.zip ;; *) tar -xzf ./*.tar.gz ;; esac)
+          cp "$(find "$R/d" -name vfox -o -name vfox.exe | head -1)" "$R/"
+          cat > "$R/in.sh" <<'INNER'
+          R=$1; W=$2; WANTED=$3
+          export HOME="$W/home with space"; export USERPROFILE="$HOME"; mkdir -p "$HOME"; cd "$HOME" || exit 1
+          V="$R/vfox"; "$V" add clang --source "$R/clang.zip" > /dev/null || exit 1
+          printf '#include <stdio.h>\nint main(void) { puts("C " __clang_version__); return 0; }\n' > a.c
+          printf '#include <algorithm>\n#include <iostream>\n#include <string>\n#include <vector>\nint main() { std::vector<std::string> v{"b", "a"}; std::sort(v.begin(), v.end()); try { throw 1; } catch (int) { std::cout << "C++ " << v[0] << v[1] << " " << __clang_version__ << std::endl; } }\n' > b.cpp
+          if [ "$WANTED" = ends ]; then
+            WANTED=$("$V" search clang 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | awk -F. '{ if (!($1 in n)) { n[$1] = $0; o[++k] = $1 } l[$1] = $0 } END { for (i = 1; i <= k; i++) { print n[o[i]]; if (l[o[i]] != n[o[i]]) print l[o[i]] } }')
+          fi
+          echo "versions:" $WANTED
+          for v in $WANTED; do
+            "$V" install --yes "clang@$v" > in.log 2>&1; code=$?
+            if [ $code -ne 0 ]; then echo "RESULT $v install failed"; tr '\r' '\n' < in.log | grep -v Downloading | tail -12; continue; fi
+            dir=$(dirname "$(find "$HOME/.vfox" \( -name clang -o -name clang.exe \) -path '*/bin/*' -not -path '*/envs/*' | head -1)")
+            one=$("$V" exec "clang@$v" -- clang --version 2>&1 | grep -oE 'clang version [0-9.]+' | head -1)
+            two=$("$V" exec "clang@$v" -- clang++ --version 2>&1 | grep -oE 'clang version [0-9.]+|not found' | head -1)
+            rm -f a.out a.exe b.out b.exe
+            c=ok; "$V" exec "clang@$v" -- clang a.c -o a.exe > c.log 2>&1 && ./a.exe > c.out 2>&1 || c=FAILED
+            x=ok; "$V" exec "clang@$v" -- clang++ b.cpp -o b.exe > x.log 2>&1 && ./b.exe > x.out 2>&1 || x=FAILED
+            echo "RESULT $v clang=[$one] clang++=[$two] C=$c C++=$x files: $(ls "$dir" | tr '\n' ' ') size $(du -sm "$dir/.." 2>/dev/null | cut -f1) MiB"
+            [ $c = ok ] || { grep -E 'error|cannot|ld:|fatal' c.log | head -3; }
+            [ $x = ok ] || { grep -E 'error|cannot|ld:|fatal|not found' x.log | head -4; }
+            "$V" uninstall "clang@$v" > /dev/null 2>&1
+            rm -rf "$HOME/.cache" "$HOME/Library/Caches/rattler" "$HOME/AppData/Local/rattler" "$HOME"/.vfox/cache/clang/v-*
+          done
+          INNER
+          if [ "$os" = linux ]; then
+            docker run --rm -v "$R:/r" debian:13 bash -c 'apt-get -qq update && apt-get -qq install -y ca-certificates > /dev/null 2>&1; for c in cc gcc g++ c++ clang clang++; do command -v $c; done; bash /r/in.sh /r /tmp "'"$WANTED"'"'
+          else
+            bash "$R/in.sh" "$R" "$RUNNER_TEMP/w" "$WANTED"
+          fi
