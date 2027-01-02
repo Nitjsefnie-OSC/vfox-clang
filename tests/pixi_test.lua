@@ -152,7 +152,7 @@ expect(pixi.parseChecksum(""), nil, "an empty file is not a checksum")
 RUNTIME.osType = "linux"
 expect(
     pixi.command("/home/a b/it's/clang-22.1.3", "22.1.3"),
-    "PIXI_HOME='/home/a b/it'\\''s/clang-22.1.3' '/home/a b/it'\\''s/clang-22.1.3/pixi' global install -qc 'conda-forge' 'clang=22.1.3'",
+    "PIXI_HOME='/home/a b/it'\\''s/clang-22.1.3' '/home/a b/it'\\''s/clang-22.1.3/pixi' global install --environment clang -qc 'conda-forge' 'clang=22.1.3' 'clangxx=22.1.3'",
     "posix command"
 )
 expect(pixi.silenced("cmd"), "cmd > /dev/null", "posix silenced")
@@ -178,7 +178,9 @@ for _, version in ipairs({
 }) do
     expect(
         pixi.command("/SDK dir", version),
-        "PIXI_HOME='/SDK dir' '/SDK dir/pixi' global install --with ld64 -qc 'https://example.test/forge' 'clang="
+        "PIXI_HOME='/SDK dir' '/SDK dir/pixi' global install --with ld64 --environment clang -qc 'https://example.test/forge' 'clang="
+            .. version
+            .. "' 'clangxx="
             .. version
             .. "'",
         "macOS linker for " .. version
@@ -188,7 +190,7 @@ state.env.Conda_Forge = nil
 RUNTIME.osType = "linux"
 expect(
     pixi.command("/opt", "17.0.6"),
-    "PIXI_HOME='/opt' '/opt/pixi' global install -qc 'conda-forge' 'clang=17.0.6'",
+    "PIXI_HOME='/opt' '/opt/pixi' global install --environment clang -qc 'conda-forge' 'clang=17.0.6' 'clangxx=17.0.6'",
     "linux linker"
 )
 
@@ -198,7 +200,7 @@ RUNTIME.osType = "windows"
 local windows_home = "C:\\Users\\John Doe\\.vfox\\sdks\\clang\\v-22.1.3\\clang-22.1.3"
 expect(
     pixi.command(windows_home, "22.1.3"),
-    'set "PIXI_HOME=C:\\Users\\John Doe\\.vfox\\sdks\\clang\\v-22.1.3\\clang-22.1.3" && "C:\\Users\\John Doe\\.vfox\\sdks\\clang\\v-22.1.3\\clang-22.1.3\\pixi.exe" global install -qc "conda-forge" "clang=22.1.3"',
+    'set "PIXI_HOME=C:\\Users\\John Doe\\.vfox\\sdks\\clang\\v-22.1.3\\clang-22.1.3" && "C:\\Users\\John Doe\\.vfox\\sdks\\clang\\v-22.1.3\\clang-22.1.3\\pixi.exe" global install --environment clang -qc "conda-forge" "clang=22.1.3" "clangxx=22.1.3"',
     "windows command"
 )
 expect(pixi.silenced('set "A=b" && "pixi.exe"'), 'set "A=b" && "pixi.exe" > nul', "windows silenced")
@@ -211,7 +213,7 @@ pixi.install("/opt/clang-22.1.3", "22.1.3")
 assert(#state.commands == 1, "one command, got " .. #state.commands)
 expect(
     state.commands[1],
-    "PIXI_HOME='/opt/clang-22.1.3' '/opt/clang-22.1.3/pixi' global install -qc 'https://prefix.dev/conda-forge' 'clang=22.1.3' > /dev/null",
+    "PIXI_HOME='/opt/clang-22.1.3' '/opt/clang-22.1.3/pixi' global install --environment clang -qc 'https://prefix.dev/conda-forge' 'clang=22.1.3' 'clangxx=22.1.3' > /dev/null",
     "install command"
 )
 expect(state.removed[1], "/opt/clang-22.1.3/pixi", "pixi is removed after the install")
